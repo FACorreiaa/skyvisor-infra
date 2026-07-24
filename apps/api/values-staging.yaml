@@ -1,0 +1,10 @@
+image:
+  tag: bootstrap
+
+ingress:
+  hosts:
+    - staging-api.skyvisor.app
+
+extraEnv:
+  - name: SENTRY_ENVIRONMENT
+    value: staging

@@ -1,0 +1,55 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.14.0
+      - run: terraform fmt -check -recursive terraform
+      - run: terraform -chdir=terraform/environments/production init -backend=false
+      - run: terraform -chdir=terraform/environments/production validate
+
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: azure/setup-helm@v4
+      - name: Lint all service environments
+        run: |
+          for service in api web mcp; do
+            for environment in staging production; do
+              helm lint charts/skyvisor \
+                -f "apps/${service}/values-common.yaml" \
+                -f "apps/${service}/values-${environment}.yaml"
+              helm template "$service" charts/skyvisor \
+                --namespace "$environment" \
+                -f "apps/${service}/values-common.yaml" \
+                -f "apps/${service}/values-${environment}.yaml" >/dev/null
+            done
+          done
+      - name: Validate Kubernetes schemas
+        run: |
+          for service in api web mcp; do
+            for environment in staging production; do
+              helm template "$service" charts/skyvisor \
+                --namespace "$environment" \
+                -f "apps/${service}/values-common.yaml" \
+                -f "apps/${service}/values-${environment}.yaml"
+            done
+          done | docker run --rm -i ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
+            -strict -summary
+
+          docker run --rm -v "$PWD:/work" ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
+            -strict -summary -ignore-missing-schemas \
+            /work/apps/data /work/clusters/production/apps /work/cluster/cert-manager

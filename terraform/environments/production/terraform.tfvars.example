@@ -1,0 +1,7 @@
+ssh_public_key = "ssh-ed25519 AAAA... operator@example"
+admin_cidrs   = ["203.0.113.10/32", "2001:db8::10/128"]
+
+# Use a dedicated key pair for backup uploads. Store the matching private key
+# only in the SOPS-encrypted data/backup-config Secret.
+storage_box_ssh_public_key = "ssh-ed25519 AAAA... skyvisor-backups"
+storage_box_password       = "replace-with-a-generated-strong-password"

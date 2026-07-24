@@ -1,0 +1,10 @@
+image:
+  tag: bootstrap
+
+ingress:
+  hosts:
+    - api.skyvisor.app
+
+extraEnv:
+  - name: SENTRY_ENVIRONMENT
+    value: production

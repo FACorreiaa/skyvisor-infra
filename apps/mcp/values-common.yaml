@@ -1,0 +1,28 @@
+# Remote MCP connector: Streamable HTTP on :8087, deployed via mcp-{staging,production} Applications.
+image:
+  repository: ghcr.io/facorreiaa/skyvisor-mcp
+
+port: 8087
+envFromSecret: skyvisor-runtime
+env:
+  - name: ADDR
+    value: 0.0.0.0:8087
+  - name: MCP_TRANSPORT
+    value: http
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8087"
+
+probes:
+  readiness:
+    path: /readyz
+  liveness:
+    path: /healthz
+
+ingress:
+  clusterIssuer: letsencrypt-production
+
+networkPolicy:
+  externalEgressPorts:
+    - 443

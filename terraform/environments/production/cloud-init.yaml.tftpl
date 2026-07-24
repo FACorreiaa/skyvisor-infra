@@ -1,0 +1,39 @@
+#cloud-config
+package_update: true
+package_upgrade: true
+packages: [curl, fail2ban, unattended-upgrades]
+ssh_pwauth: false
+write_files:
+  - path: /etc/sysctl.d/99-skyvisor.conf
+    permissions: '0644'
+    content: |
+      net.ipv4.ip_forward=1
+      net.ipv6.conf.all.forwarding=1
+  - path: /etc/systemd/system/skyvisor-data-dirs.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Create SkyVisor directories on the attached data volume
+      RequiresMountsFor=/data
+      After=data.mount
+      StartLimitIntervalSec=0
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/bin/install -d -m 0750 /data/postgres /data/redis /data/redis/staging /data/redis/production /data/backups
+      RemainAfterExit=yes
+      Restart=on-failure
+      RestartSec=10
+
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - sysctl --system
+  - mkdir -p /data
+  - "grep -q 'scsi-0HC_Volume_${volume_id}' /etc/fstab || echo '/dev/disk/by-id/scsi-0HC_Volume_${volume_id} /data ext4 defaults,nofail,x-systemd.automount,x-systemd.device-timeout=120 0 2' >> /etc/fstab"
+  - systemctl daemon-reload
+  - systemctl start data.automount
+  - systemctl enable --now skyvisor-data-dirs.service
+  - curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION='${k3s_version}' sh -s - server --disable servicelb --write-kubeconfig-mode 0600 --secrets-encryption
+  - systemctl enable --now fail2ban
+  - systemctl enable --now unattended-upgrades

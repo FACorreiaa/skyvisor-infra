@@ -1,0 +1,256 @@
+# Nightly database backups are encrypted in the pod with an age recipient whose
+# private key stays offline. Only ciphertext is copied to the Storage Box.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-backup-script
+  namespace: data
+data:
+  backup.sh: |
+    #!/bin/sh
+    set -eu
+    apk add --no-cache age rclone >/dev/null
+
+    timestamp="$(date -u +%Y%m%d-%H%M%S)"
+    export PGPASSWORD="$POSTGRES_PASSWORD"
+
+    for database in skyvisor_production skyvisor_staging; do
+      encrypted="/tmp/${database}-${timestamp}.dump.age"
+      trap 'rm -f "$encrypted"' EXIT
+      pg_dump -Fc -h postgres -U "$POSTGRES_USER" "$database" \
+        | age -r "$AGE_PUBLIC_KEY" -o "$encrypted"
+      rclone copyto "$encrypted" \
+        "storagebox:skyvisor/backups/postgres/daily/${database}-${timestamp}.dump.age"
+
+      if [ "$(date -u +%d)" = "01" ]; then
+        rclone copyto "$encrypted" \
+          "storagebox:skyvisor/backups/postgres/monthly/${database}-${timestamp}.dump.age"
+      fi
+      rm -f "$encrypted"
+      trap - EXIT
+    done
+
+    rclone delete storagebox:skyvisor/backups/postgres/daily --min-age 30d
+    rclone delete storagebox:skyvisor/backups/postgres/monthly --min-age 365d
+    echo "database backup complete: ${timestamp}"
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: postgres-backup
+  namespace: data
+spec:
+  schedule: "30 3 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 1800
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: postgres:18-alpine
+              command: ["/bin/sh", "/scripts/backup.sh"]
+              envFrom:
+                - secretRef:
+                    name: postgres-credentials
+              env:
+                - name: AGE_PUBLIC_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: backup-config
+                      key: AGE_PUBLIC_KEY
+                - name: RCLONE_CONFIG_STORAGEBOX_TYPE
+                  value: sftp
+                - name: RCLONE_CONFIG_STORAGEBOX_HOST
+                  valueFrom:
+                    secretKeyRef:
+                      name: backup-config
+                      key: RCLONE_CONFIG_STORAGEBOX_HOST
+                - name: RCLONE_CONFIG_STORAGEBOX_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: backup-config
+                      key: RCLONE_CONFIG_STORAGEBOX_USER
+                - name: RCLONE_CONFIG_STORAGEBOX_PORT
+                  valueFrom:
+                    secretKeyRef:
+                      name: backup-config
+                      key: RCLONE_CONFIG_STORAGEBOX_PORT
+                - name: RCLONE_CONFIG_STORAGEBOX_KEY_FILE
+                  value: /backup-credentials/id_ed25519
+                - name: RCLONE_CONFIG_STORAGEBOX_KNOWN_HOSTS_FILE
+                  value: /backup-credentials/known_hosts
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                - name: backup-credentials
+                  mountPath: /backup-credentials
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 96Mi
+                limits:
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+          volumes:
+            - name: scripts
+              configMap:
+                name: postgres-backup-script
+            - name: backup-credentials
+              secret:
+                secretName: backup-config
+                defaultMode: 0400
+---
+# The weekly export covers application secrets and Argo CD Application specs.
+# Plaintext exists only in the pod's ephemeral /tmp and is removed on every exit.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cluster-backup-script
+  namespace: data
+data:
+  backup.sh: |
+    #!/bin/sh
+    set -eu
+    apk add --no-cache age rclone >/dev/null
+
+    timestamp="$(date -u +%Y%m%d-%H%M%S)"
+    plaintext="/tmp/cluster-state-${timestamp}.yaml"
+    encrypted="${plaintext}.age"
+    trap 'rm -f "$plaintext" "$encrypted"' EXIT
+
+    : > "$plaintext"
+    for namespace in staging production data; do
+      kubectl get secrets -n "$namespace" -o yaml >> "$plaintext"
+      printf '\n---\n' >> "$plaintext"
+    done
+    kubectl get applications.argoproj.io -n argocd -o yaml >> "$plaintext"
+
+    age -r "$AGE_PUBLIC_KEY" -o "$encrypted" "$plaintext"
+    rm -f "$plaintext"
+    rclone copyto "$encrypted" \
+      "storagebox:skyvisor/backups/cluster/cluster-state-${timestamp}.yaml.age"
+    rclone delete storagebox:skyvisor/backups/cluster --min-age 365d
+    echo "cluster-state backup complete: ${timestamp}"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cluster-backup
+  namespace: data
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: skyvisor-cluster-backup-read
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list]
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: skyvisor-cluster-backup-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: skyvisor-cluster-backup-read
+subjects:
+  - kind: ServiceAccount
+    name: cluster-backup
+    namespace: data
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cluster-state-backup
+  namespace: data
+spec:
+  schedule: "0 4 * * 1"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 900
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          serviceAccountName: cluster-backup
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: alpine/k8s:1.35.2
+              command: ["/bin/sh", "/scripts/backup.sh"]
+              env:
+                - name: AGE_PUBLIC_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: backup-config
+                      key: AGE_PUBLIC_KEY
+                - name: RCLONE_CONFIG_STORAGEBOX_TYPE
+                  value: sftp
+                - name: RCLONE_CONFIG_STORAGEBOX_HOST
+                  valueFrom:
+                    secretKeyRef:
+                      name: backup-config
+                      key: RCLONE_CONFIG_STORAGEBOX_HOST
+                - name: RCLONE_CONFIG_STORAGEBOX_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: backup-config
+                      key: RCLONE_CONFIG_STORAGEBOX_USER
+                - name: RCLONE_CONFIG_STORAGEBOX_PORT
+                  valueFrom:
+                    secretKeyRef:
+                      name: backup-config
+                      key: RCLONE_CONFIG_STORAGEBOX_PORT
+                - name: RCLONE_CONFIG_STORAGEBOX_KEY_FILE
+                  value: /backup-credentials/id_ed25519
+                - name: RCLONE_CONFIG_STORAGEBOX_KNOWN_HOSTS_FILE
+                  value: /backup-credentials/known_hosts
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                - name: backup-credentials
+                  mountPath: /backup-credentials
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 25m
+                  memory: 64Mi
+                limits:
+                  memory: 192Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+          volumes:
+            - name: scripts
+              configMap:
+                name: cluster-backup-script
+            - name: backup-credentials
+              secret:
+                secretName: backup-config
+                defaultMode: 0400

@@ -1,0 +1,72 @@
+name: Promote to production
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: Service tag to copy from staging to production
+        required: true
+        type: choice
+        options: [api, web, mcp, both, all]
+        default: api
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: promote-production
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Validate immutable staging tags
+        env:
+          SELECTION: ${{ inputs.service }}
+        run: |
+          services="$SELECTION"
+          if [ "$services" = "both" ]; then services="api web"; fi
+          if [ "$services" = "all" ]; then services="api web mcp"; fi
+          for service in $services; do
+            tag="$(sed -n 's/^  tag: //p' "apps/${service}/values-staging.yaml")"
+            if [[ ! "$tag" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "invalid staging tag for ${service}: ${tag}" >&2
+              exit 1
+            fi
+          done
+
+      - name: Promote API tag
+        if: inputs.service == 'api' || inputs.service == 'both' || inputs.service == 'all'
+        uses: mikefarah/yq@v4.53.2
+        with:
+          cmd: yq -i '.image.tag = load("apps/api/values-staging.yaml").image.tag' apps/api/values-production.yaml
+
+      - name: Promote web tag
+        if: inputs.service == 'web' || inputs.service == 'both' || inputs.service == 'all'
+        uses: mikefarah/yq@v4.53.2
+        with:
+          cmd: yq -i '.image.tag = load("apps/web/values-staging.yaml").image.tag' apps/web/values-production.yaml
+
+      - name: Promote MCP tag
+        if: inputs.service == 'mcp' || inputs.service == 'all'
+        uses: mikefarah/yq@v4.53.2
+        with:
+          cmd: yq -i '.image.tag = load("apps/mcp/values-staging.yaml").image.tag' apps/mcp/values-production.yaml
+
+      - name: Open promotion pull request
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: promote/${{ inputs.service }}-${{ github.run_id }}
+          delete-branch: true
+          commit-message: "chore: promote ${{ inputs.service }} to production"
+          title: "Promote ${{ inputs.service }} to production"
+          body: |
+            Copies the selected immutable staging image tag(s) into production values.
+
+            Merge is the production approval gate. Argo CD deploys the merged tag.
+            Rollback by reverting this pull request or promoting a known-good SHA.

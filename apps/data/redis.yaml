@@ -1,0 +1,217 @@
+# Redis is split per environment so staging sessions and cache keys cannot
+# collide with production even though both instances use the attached volume.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: skyvisor-redis-production-data
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  local:
+    path: /data/redis/production
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [skyvisor-production]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: redis-production-data
+  namespace: data
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: skyvisor-redis-production-data
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-production
+  namespace: data
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis-production
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: redis-production
+    spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          command: ["/bin/sh", "-ec"]
+          args:
+            - >-
+              exec redis-server --appendonly yes --maxmemory 128mb
+              --maxmemory-policy allkeys-lru --requirepass "$REDIS_PASSWORD"
+          envFrom:
+            - secretRef:
+                name: redis-production-credentials
+          ports:
+            - containerPort: 6379
+              name: redis
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-ec", "redis-cli -a \"$REDIS_PASSWORD\" ping"]
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["/bin/sh", "-ec", "redis-cli -a \"$REDIS_PASSWORD\" ping"]
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 25m
+              memory: 96Mi
+            limits:
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: redis-production-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-production
+  namespace: data
+spec:
+  selector:
+    app.kubernetes.io/name: redis-production
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: skyvisor-redis-staging-data
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  local:
+    path: /data/redis/staging
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [skyvisor-production]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: redis-staging-data
+  namespace: data
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: skyvisor-redis-staging-data
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-staging
+  namespace: data
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis-staging
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: redis-staging
+    spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          command: ["/bin/sh", "-ec"]
+          args:
+            - >-
+              exec redis-server --appendonly yes --maxmemory 64mb
+              --maxmemory-policy allkeys-lru --requirepass "$REDIS_PASSWORD"
+          envFrom:
+            - secretRef:
+                name: redis-staging-credentials
+          ports:
+            - containerPort: 6379
+              name: redis
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-ec", "redis-cli -a \"$REDIS_PASSWORD\" ping"]
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["/bin/sh", "-ec", "redis-cli -a \"$REDIS_PASSWORD\" ping"]
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: redis-staging-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-staging
+  namespace: data
+spec:
+  selector:
+    app.kubernetes.io/name: redis-staging
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis

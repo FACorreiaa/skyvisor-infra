@@ -1,0 +1,12 @@
+image:
+  tag: bootstrap
+
+ingress:
+  hosts:
+    - staging-mcp.skyvisor.app
+
+extraEnv:
+  - name: SKYVISOR_API_URL
+    value: http://api.staging.svc.cluster.local:8080
+  - name: SENTRY_ENVIRONMENT
+    value: staging

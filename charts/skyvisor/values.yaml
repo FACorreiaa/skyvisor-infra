@@ -1,0 +1,77 @@
+image:
+  repository: ""
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: ghcr-pull
+
+replicaCount: 1
+port: 8080
+command: []
+args: []
+
+env: []
+# extraEnv appends to env; use it in per-environment values files so the
+# base env list from values-common is not replaced by Helm list merging.
+extraEnv: []
+envFromSecret: ""
+envFromSecrets: []
+
+podAnnotations: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+probes:
+  readiness:
+    enabled: true
+    path: /readyz
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    failureThreshold: 6
+  liveness:
+    enabled: true
+    path: /healthz
+    initialDelaySeconds: 15
+    periodSeconds: 20
+    failureThreshold: 3
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    cpu: 750m
+    memory: 512Mi
+
+ingress:
+  enabled: true
+  className: traefik
+  clusterIssuer: letsencrypt-production
+  hosts: []
+  annotations: {}
+
+networkPolicy:
+  enabled: true
+  externalEgressPorts:
+    - 443
+    - 587
+
+migrate:
+  enabled: false
+  command: []
+  args: []
+  activeDeadlineSeconds: 300
+  backup:
+    enabled: true
+    image: postgres:18-alpine
+    hostPath: /data/backups

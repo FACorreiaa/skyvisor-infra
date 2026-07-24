@@ -1,0 +1,4 @@
+creation_rules:
+  - path_regex: secrets/(staging|production|data|observability)/.*\.yaml$
+    encrypted_regex: '^(data|stringData)$'
+    age: 'REPLACE_WITH_YOUR_AGE_PUBLIC_KEY'

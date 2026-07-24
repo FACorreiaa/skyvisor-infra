@@ -1,0 +1,31 @@
+image:
+  repository: ghcr.io/facorreiaa/skyvisor-web
+
+port: 6969
+envFromSecret: skyvisor-runtime
+env:
+  - name: ADDR
+    value: 0.0.0.0:6969
+  - name: COOKIE_SECURE
+    value: "true"
+  - name: SKYVISOR_API_URL
+    value: http://api:8080
+  - name: OTEL_EXPORTER_OTLP_ENDPOINT
+    value: http://alloy.observability.svc.cluster.local:4317
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "6969"
+
+probes:
+  readiness:
+    path: /readyz
+  liveness:
+    path: /healthz
+
+migrate:
+  enabled: true
+  command: ["/usr/local/bin/skyvisor-migrate"]
+
+ingress:
+  clusterIssuer: letsencrypt-production
