@@ -25,7 +25,12 @@ Before provisioning the cluster:
    sops --decrypt secrets/production/skyvisor-runtime.yaml | kubectl apply -f -
    sops --decrypt secrets/production/ghcr-pull.yaml | kubectl apply -f -
    sops --decrypt secrets/observability/grafana-cloud.yaml | kubectl apply -f -
+   sops --decrypt secrets/argocd/repo-skyvisor-infra.yaml | kubectl apply -f -
    ```
+
+   The `argocd/repo-skyvisor-infra` Secret must exist before the root
+   Application is applied; Argo CD cannot fetch this private repository
+   without it.
 
 Use a dedicated read-only GHCR token in each `ghcr-pull` secret. Use a dedicated
 Storage Box SSH key in `backup-config`; its public half is supplied to Terraform.
